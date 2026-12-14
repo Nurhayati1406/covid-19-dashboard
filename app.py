@@ -1,217 +1,315 @@
+import os
+import joblib
 import streamlit as st
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score
 import shap
 
 # ==========================================
-# 1. PAGE CONFIGURATION
+# 1. PAGE CONFIGURATION & CRISP-DM HEADER
 # ==========================================
 st.set_page_config(
-    page_title="Post-COVID Health Effects Predictor",
+    page_title="Long COVID Risk Clinical Decision-Support Prototype",
     page_icon="🩺",
     layout="wide"
 )
 
-st.title("🩺 Post-COVID-19 Health Effects & Risk Predictor")
+st.title("🩺 Long COVID Risk Prediction & Explainable AI (XAI) Prototype")
+st.caption("CRISP-DM Phase 6: Academic Deployment Prototype | Master of Data Science (UiTM)")
 st.markdown("""
-Welcome to the interactive dashboard for visualizing post-COVID health effects and predicting long-term risks. 
-This application supports the dissertation research by providing data profiling, predictive modeling, and model explainability (XAI).
+This interactive clinical decision-support prototype operationalizes the **CRISP-DM Deployment phase** of the study. 
+It integrates the validated **Random Forest** ensemble classifier (**RO2**) with **SHAP (SHapley Additive exPlanations)** (**RO3**) 
+to deliver transparent, patient-level Long COVID risk stratification for academic demonstration.
 """)
 
+with st.expander("ℹ️ Ethical & Academic Scope Disclaimer (CRISP-DM Governance)", expanded=False):
+    st.info(
+        "**Academic Research Prototype Only:** This tool is developed strictly for academic research and decision-support "
+        "demonstration using anonymized secondary data. It is **not** a certified medical diagnostic device and should not "
+        "replace professional clinical judgment."
+    )
+
 # ==========================================
-# 2. DATA LOADING & PREPROCESSING (Cached)
+# 2. LOAD DEPLOYED ARTIFACT OR BUILD PIPELINE
 # ==========================================
-@st.cache_data
-def load_and_preprocess_data():
-    # Load data
+@st.cache_resource
+def load_deployment_pipeline():
     df = pd.read_csv('post_covid_health_effects_expanded.csv')
     df.columns = df.columns.str.strip()
-    
-    # Keep original dataframe for EDA
     df_raw = df.copy()
-    
-    # Preprocessing
-    df_encoded = df.copy()
-    label_encoders = {}
-    categorical_cols = df_encoded.select_dtypes(include=['object']).columns
-    
-    for col in categorical_cols:
-        le = LabelEncoder()
-        df_encoded[col] = le.fit_transform(df_encoded[col])
-        label_encoders[col] = le
-        
-    X = df_encoded.drop(columns=['Long_COVID_Risk'])
-    y = df_encoded['Long_COVID_Risk']
-    
-    # For this dashboard, we will train a baseline Random Forest 
-    # (In your actual thesis, you can load your pre-trained saved model using joblib or pickle)
-    rf_model = RandomForestClassifier(n_estimators=100, random_state=42)
-    rf_model.fit(X, y)
-    
-    return df_raw, df_encoded, X, y, rf_model, label_encoders
 
-df_raw, df_encoded, X, y, model, encoders = load_and_preprocess_data()
+    # Load pre-trained Colab model if available; otherwise build reproducible fallback pipeline
+    if os.path.exists('long_covid_rf_deployment.joblib'):
+        bundle = joblib.load('long_covid_rf_deployment.joblib')
+        model = bundle['model']
+        encoders = bundle['encoders']
+        feature_cols = bundle['feature_columns']
+        metrics = bundle['metrics']
+
+        df_encoded = df_raw.copy()
+        for col, le in encoders.items():
+            if col in df_encoded.columns:
+                df_encoded[col] = le.transform(df_encoded[col])
+        X = df_encoded[feature_cols]
+        y = df_encoded['Long_COVID_Risk']
+    else:
+        df_encoded = df_raw.copy()
+        encoders = {}
+        for col in df_encoded.select_dtypes(include=['object', 'category']).columns:
+            le = LabelEncoder()
+            df_encoded[col] = le.fit_transform(df_encoded[col].astype(str))
+            encoders[col] = le
+
+        X = df_encoded.drop(columns=['Long_COVID_Risk'])
+        y = df_encoded['Long_COVID_Risk']
+        feature_cols = list(X.columns)
+
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=0.20, random_state=42, stratify=y
+        )
+        model = RandomForestClassifier(n_estimators=100, random_state=42)
+        model.fit(X_train, y_train)
+
+        y_pred = model.predict(X_test)
+        y_prob = model.predict_proba(X_test)
+        auc_val = (
+            roc_auc_score(y_test, y_prob[:, 1])
+            if y_prob.shape[1] == 2
+            else roc_auc_score(y_test, y_prob, multi_class='ovr')
+        )
+        metrics = {
+            'Accuracy': round(accuracy_score(y_test, y_pred), 4),
+            'Precision': round(precision_score(y_test, y_pred, average='weighted'), 4),
+            'Recall': round(recall_score(y_test, y_pred, average='weighted'), 4),
+            'F1-Score': round(f1_score(y_test, y_pred, average='weighted'), 4),
+            'ROC-AUC': round(auc_val, 4)
+        }
+
+    return df_raw, X, y, model, encoders, feature_cols, metrics
+
+df_raw, X, y, model, encoders, feature_cols, model_metrics = load_deployment_pipeline()
 
 # ==========================================
-# 3. SIDEBAR NAVIGATION & TABS
+# 3. SIDEBAR: CRISP-DM MODEL METADATA
 # ==========================================
-tab1, tab2, tab3 = st.tabs(["📊 Exploratory Data Analysis", "🏥 Predict Patient Risk", "🧠 Model Explainability (SHAP)"])
+with st.sidebar:
+    st.header("📋 Deployed Model Card")
+    st.markdown("**Algorithm:** Random Forest (Bagging)")
+    st.markdown("**Framework:** CRISP-DM (Phase 6)")
+    st.markdown("**XAI Engine:** TreeSHAP")
+    st.divider()
+    st.subheader("Validated Performance")
+    for k, v in model_metrics.items():
+        st.metric(label=k, value=f"{v:.4f}")
+    st.divider()
+    st.markdown("**Top Selected Predictors (RO1):**")
+    st.markdown("- `Days_to_Recovery` (Systemic)\n- `Age` (Demographic)\n- `Breathing_Issue` & `Fatigue_Level` (Physical)\n- `Mental_Health_Impact` (Psychological)")
+
+# ==========================================
+# 4. MAIN TABS
+# ==========================================
+tab1, tab2, tab3 = st.tabs([
+    "🏥 Clinical Risk Triage (Deployment)",
+    "🧠 Patient & Global XAI (SHAP)",
+    "📊 Cohort Data Profiling (Data Understanding)"
+])
 
 # ------------------------------------------
-# TAB 1: EXPLORATORY DATA ANALYSIS (EDA)
+# TAB 1: CLINICAL RISK TRIAGE (DEPLOYMENT)
 # ------------------------------------------
 with tab1:
-    st.header("Dataset Overview")
-    
-    # Top Level Metrics
+    st.header("Patient Long COVID Risk Assessment")
+    st.markdown("Input patient demographic, physical, and psychological indicators to generate an individualized risk score.")
+
     col1, col2, col3 = st.columns(3)
-    col1.metric("Total Patient Records", df_raw.shape[0])
-    col2.metric("Total Features", df_raw.shape[1] - 1)
-    col3.metric("Target Variable", "Long_COVID_Risk")
-    
-    st.divider()
-    
-    col_chart1, col_chart2 = st.columns(2)
-    
-    with col_chart1:
-        st.subheader("Target Class Distribution")
-        fig, ax = plt.subplots(figsize=(6, 4))
-        sns.countplot(data=df_raw, x='Long_COVID_Risk', palette='viridis', ax=ax)
-        plt.xticks(rotation=45)
-        st.pyplot(fig)
-        
-    with col_chart2:
-        st.subheader("Age vs. Days to Recovery")
-        fig2, ax2 = plt.subplots(figsize=(6, 4))
-        sns.scatterplot(data=df_raw, x='Age', y='Days_to_Recovery', hue='Long_COVID_Risk', palette='viridis', alpha=0.7, ax=ax2)
-        st.pyplot(fig2)
 
-    st.subheader("Raw Data Preview")
-    st.dataframe(df_raw.head(10))
-
-# ------------------------------------------
-# TAB 2: PREDICT PATIENT RISK
-# ------------------------------------------
-with tab2:
-    st.header("Patient Risk Assessment Tool")
-    st.markdown("Enter patient metrics below to predict their Long COVID risk level using the Random Forest model.")
-    
-    # Create input fields matching your dataset columns
-    col_input1, col_input2, col_input3 = st.columns(3)
-    
-    with col_input1:
-        age = st.number_input("Age", min_value=0, max_value=120, value=30)
-        gender = st.selectbox("Gender", df_raw['Gender'].unique())
+    with col1:
+        st.subheader("Demographic & Severity")
+        age = st.number_input("Age (Years)", min_value=1, max_value=120, value=45)
+        gender = st.selectbox("Gender", sorted(df_raw['Gender'].unique()))
         covid_severity = st.selectbox("COVID Severity", df_raw['COVID_Severity'].unique())
         hospitalized = st.selectbox("Hospitalized", df_raw['Hospitalized'].unique())
-        
-    with col_input2:
-        days_recovery = st.number_input("Days to Recovery", min_value=0, value=14)
-        fatigue = st.slider("Fatigue Level (0-10)", min_value=0, max_value=10, value=5)
-        breathing = st.selectbox("Breathing Issue", df_raw['Breathing_Issue'].unique())
-        brain_fog = st.selectbox("Brain Fog", df_raw['Brain_Fog'].unique())
-        
-    with col_input3:
-        taste_smell = st.selectbox("Loss of Taste/Smell", df_raw['Loss_of_Taste_Smell'].unique())
-        physical_activity = st.selectbox("Physical Activity Level", df_raw['Physical_Activity_Level'].unique())
-        mental_health = st.slider("Mental Health Impact (0-10)", min_value=0, max_value=10, value=5)
 
-    if st.button("Predict Long COVID Risk", type="primary"):
-        # 1. Format input into a dataframe
-        input_data = pd.DataFrame({
+    with col2:
+        st.subheader("Physical & Systemic")
+        days_recovery = st.number_input("Days to Recovery", min_value=1, max_value=365, value=14)
+        fatigue = st.slider("Fatigue Level (0–10)", min_value=0, max_value=10, value=5)
+        breathing = st.selectbox("Breathing Issue", df_raw['Breathing_Issue'].unique())
+        taste_smell = st.selectbox("Loss of Taste/Smell", df_raw['Loss_of_Taste_Smell'].unique())
+
+    with col3:
+        st.subheader("Psychological & Lifestyle")
+        mental_health = st.slider("Mental Health Impact (0–10)", min_value=0, max_value=10, value=5)
+        brain_fog = st.selectbox("Brain Fog", df_raw['Brain_Fog'].unique())
+        physical_activity = st.selectbox("Physical Activity Level", df_raw['Physical_Activity_Level'].unique())
+
+    if st.button("Run Risk Assessment", type="primary", use_container_width=True):
+        input_dict = {
             'Age': [age],
             'Gender': [gender],
-            'COVID_Severity': [covid_severity],
-            'Hospitalized': [hospitalized],
             'Days_to_Recovery': [days_recovery],
-            'Fatigue_Level': [fatigue],
+            'Hospitalized': [hospitalized],
             'Breathing_Issue': [breathing],
-            'Brain_Fog': [brain_fog],
+            'Fatigue_Level': [fatigue],
             'Loss_of_Taste_Smell': [taste_smell],
             'Physical_Activity_Level': [physical_activity],
-            'Mental_Health_Impact': [mental_health]
-        })
-        
-        # 2. Encode categorical inputs using the fitted label encoders
-        input_encoded = input_data.copy()
+            'Mental_Health_Impact': [mental_health],
+            'Brain_Fog': [brain_fog],
+            'COVID_Severity': [covid_severity]
+        }
+        input_df = pd.DataFrame(input_dict)
+
+        # Encode categorical variables safely
+        input_encoded = input_df.copy()
         for col in input_encoded.columns:
             if col in encoders:
-                # Handle unseen labels just in case
                 known_classes = list(encoders[col].classes_)
-                if input_encoded[col].iloc[0] in known_classes:
-                    input_encoded[col] = encoders[col].transform(input_encoded[col])
-                else:
-                    input_encoded[col] = 0 # Fallback
-                    
-        # 3. Make Prediction
-        prediction_encoded = model.predict(input_encoded)[0]
-        prediction_proba = model.predict_proba(input_encoded)[0]
-        
-        # 4. Decode Prediction
-        predicted_class = encoders['Long_COVID_Risk'].inverse_transform([prediction_encoded])[0]
-        
-        # 5. Display Result
-        st.success(f"### Predicted Risk Level: **{predicted_class}**")
-        
-        st.write("**Prediction Probabilities:**")
-        prob_df = pd.DataFrame({
-            'Risk Level': encoders['Long_COVID_Risk'].classes_,
-            'Probability': prediction_proba
-        }).sort_values(by='Probability', ascending=False)
-        
-        st.bar_chart(prob_df.set_index('Risk Level'))
+                val = str(input_encoded[col].iloc[0]) if isinstance(known_classes[0], str) else input_encoded[col].iloc[0]
+                input_encoded[col] = encoders[col].transform([val])[0] if val in known_classes else 0
 
-        # Store input for SHAP tab
-        st.session_state['last_input'] = input_encoded
+        # Enforce exact feature column order matching training data
+        input_encoded = input_encoded[feature_cols]
+
+        # Predict class and probabilities
+        pred_code = model.predict(input_encoded)[0]
+        pred_proba = model.predict_proba(input_encoded)[0]
+
+        if 'Long_COVID_Risk' in encoders:
+            predicted_label = str(encoders['Long_COVID_Risk'].inverse_transform([pred_code])[0])
+            class_names = [str(c) for c in encoders['Long_COVID_Risk'].classes_]
+        else:
+            predicted_label = "High Risk (1)" if pred_code == 1 else "Low Risk (0)"
+            class_names = ["Low Risk (0)", "High Risk (1)"]
+
+        st.divider()
+        res_col1, res_col2 = st.columns([1.2, 1])
+
+        with res_col1:
+            st.subheader("Assessment Outcome")
+            if "high" in predicted_label.lower() or "severe" in predicted_label.lower() or str(pred_code) == "1":
+                st.error(f"### Predicted Status: **{predicted_label}**")
+                st.markdown(
+                    "**Suggested Triage Action (Decision Support):** Prioritize early post-acute follow-up, "
+                    "pulmonary function screening, and graded fatigue/autonomic rehabilitation."
+                )
+            else:
+                st.success(f"### Predicted Status: **{predicted_label}**")
+                st.markdown(
+                    "**Suggested Triage Action (Decision Support):** Standard post-recovery monitoring "
+                    "and maintenance of baseline physical activity."
+                )
+
+        with res_col2:
+            st.subheader("Class Probability Distribution")
+            prob_df = pd.DataFrame({
+                'Risk Category': class_names,
+                'Probability': pred_proba
+            }).sort_values(by='Probability', ascending=False)
+            st.bar_chart(prob_df.set_index('Risk Category'))
+
+        # Save patient record to session state for SHAP explainability tab
+        st.session_state['last_patient_encoded'] = input_encoded
+        st.session_state['last_patient_raw'] = input_df
+        st.session_state['last_pred_code'] = int(pred_code)
 
 # ------------------------------------------
-# TAB 3: MODEL EXPLAINABILITY (SHAP)
+# TAB 2: MODEL EXPLAINABILITY (SHAP - RO3)
+# ------------------------------------------
+with tab2:
+    st.header("Explainable AI (SHAP) Clinical Transparency")
+    st.markdown("Translating Random Forest ensemble predictions into transparent global and patient-level explanations.")
+
+    explainer = shap.TreeExplainer(model)
+
+    col_xai1, col_xai2 = st.columns(2)
+
+    with col_xai1:
+        st.subheader("1. Global Feature Impact (Population Level)")
+        with st.spinner("Computing global SHAP summary..."):
+            X_sample = X.sample(min(100, len(X)), random_state=42)
+            shap_vals = explainer.shap_values(X_sample)
+
+            # Select positive/highest risk class index safely
+            target_idx = 1 if (isinstance(shap_vals, list) and len(shap_vals) > 1) or (
+                not isinstance(shap_vals, list) and shap_vals.ndim == 3 and shap_vals.shape[2] > 1
+            ) else 0
+
+            fig_global, ax_global = plt.subplots(figsize=(7, 5))
+            if isinstance(shap_vals, list):
+                shap.summary_plot(shap_vals[target_idx], X_sample, show=False)
+            elif shap_vals.ndim == 3:
+                shap.summary_plot(shap_vals[:, :, target_idx], X_sample, show=False)
+            else:
+                shap.summary_plot(shap_vals, X_sample, show=False)
+            plt.tight_layout()
+            st.pyplot(fig_global)
+
+    with col_xai2:
+        st.subheader("2. Local Explanation (Individual Patient)")
+        if 'last_patient_encoded' in st.session_state:
+            patient_enc = st.session_state['last_patient_encoded']
+            pred_idx = st.session_state['last_pred_code']
+            single_shap = explainer.shap_values(patient_enc)
+
+            fig_local, ax_local = plt.subplots(figsize=(7, 5))
+            if isinstance(single_shap, list):
+                vals = single_shap[pred_idx][0]
+                base_val = explainer.expected_value[pred_idx]
+            elif single_shap.ndim == 3:
+                vals = single_shap[0, :, pred_idx]
+                base_val = explainer.expected_value[pred_idx]
+            else:
+                vals = single_shap[0]
+                base_val = explainer.expected_value
+
+            shap.waterfall_plot(
+                shap.Explanation(
+                    values=vals,
+                    base_values=base_val,
+                    data=patient_enc.iloc[0],
+                    feature_names=feature_cols
+                ),
+                show=False
+            )
+            plt.tight_layout()
+            st.pyplot(fig_local)
+        else:
+            st.info("Run a prediction in **Tab 1 (Clinical Risk Triage)** to inspect that patient's individualized SHAP explanation.")
+
+# ------------------------------------------
+# TAB 3: COHORT DATA PROFILING
 # ------------------------------------------
 with tab3:
-    st.header("Global Feature Importance & Local Explanations")
-    st.markdown("This section fulfills RO3 of the dissertation by providing transparency into how the AI model makes decisions.")
-    
-    st.subheader("Global Feature Importance")
-    st.markdown("Which features drive the predictions across the *entire* patient dataset?")
-    
-    # SHAP Global Summary (calculated once for a sample to save time)
-    with st.spinner("Calculating SHAP values..."):
-        explainer = shap.TreeExplainer(model)
-        # Using a sample of 100 to make the dashboard load faster
-        X_sample = X.sample(min(100, X.shape[0]), random_state=42) 
-        shap_values = explainer.shap_values(X_sample)
-        
-        fig, ax = plt.subplots(figsize=(8, 5))
-        # Handle SHAP multi-class format differences
-        if isinstance(shap_values, list):
-            shap.summary_plot(shap_values[1], X_sample, show=False) # Showing impact on class 1
-        else:
-            shap.summary_plot(shap_values[:, :, 1], X_sample, show=False)
-            
-        st.pyplot(fig)
-        
-    st.subheader("Local Explanation (Last Predicted Patient)")
-    if 'last_input' in st.session_state:
-        st.markdown("How did the model arrive at the specific prediction for the patient you just tested in the **Predict** tab?")
-        
-        single_shap = explainer.shap_values(st.session_state['last_input'])
-        
-        fig, ax = plt.subplots(figsize=(10, 3))
-        
-        if isinstance(single_shap, list):
-            shap.waterfall_plot(shap.Explanation(values=single_shap[1][0], 
-                                                 base_values=explainer.expected_value[1], 
-                                                 data=st.session_state['last_input'].iloc[0], 
-                                                 feature_names=X.columns), show=False)
-        else:
-            shap.waterfall_plot(shap.Explanation(values=single_shap[0, :, 1], 
-                                                 base_values=explainer.expected_value[1], 
-                                                 data=st.session_state['last_input'].iloc[0], 
-                                                 feature_names=X.columns), show=False)
-        st.pyplot(fig)
-    else:
-        st.info("Go to the 'Predict Patient Risk' tab and generate a prediction to see the patient-level SHAP explanation here.")
+    st.header("Dataset Overview (CRISP-DM Data Understanding)")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total Records", df_raw.shape[0])
+    m2.metric("Input Features", len(feature_cols))
+    m3.metric("Target Variable", "Long_COVID_Risk")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.subheader("Target Class Distribution")
+        fig_dist, ax_dist = plt.subplots(figsize=(6, 4))
+        sns.countplot(data=df_raw, x='Long_COVID_Risk', palette='viridis', ax=ax_dist)
+        plt.xticks(rotation=30)
+        plt.tight_layout()
+        st.pyplot(fig_dist)
+
+    with c2:
+        st.subheader("Age vs. Days to Recovery")
+        fig_scat, ax_scat = plt.subplots(figsize=(6, 4))
+        sns.scatterplot(
+            data=df_raw, x='Age', y='Days_to_Recovery',
+            hue='Long_COVID_Risk', palette='viridis', alpha=0.7, ax=ax_scat
+        )
+        plt.tight_layout()
+        st.pyplot(fig_scat)
+
+    st.subheader("Sample Anonymized Records")
+    st.dataframe(df_raw.head(10), use_container_width=True)
