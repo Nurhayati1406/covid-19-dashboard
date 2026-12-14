@@ -44,6 +44,31 @@ def load_deployment_pipeline():
     df.columns = df.columns.str.strip()
     df_raw = df.copy()
 
+@st.cache_resource
+def load_deployment_pipeline():
+    df = pd.read_csv('post_covid_health_effects_expanded.csv')
+    df.columns = df.columns.str.strip()
+    df_raw = df.copy()
+
+    # REPLACE FROM HERE...
+    if os.path.exists('long_covid_rf_deployment.joblib'):
+        try:
+            bundle = joblib.load('long_covid_rf_deployment.joblib')
+            model = bundle['model']
+            encoders = bundle['encoders']
+            feature_cols = bundle['feature_columns']
+            metrics = bundle['metrics']
+
+            df_encoded = df_raw.copy()
+            for col, le in encoders.items():
+                if col in df_encoded.columns:
+                    df_encoded[col] = le.transform(df_encoded[col])
+            X = df_encoded[feature_cols]
+            y = df_encoded['Long_COVID_Risk']
+            return df_raw, X, y, model, encoders, feature_cols, metrics
+        except Exception:
+            pass  # Gracefully fall back if scikit-learn versions differ across servers
+    # ...TO HERE (right before '# 2. Reproducible fallback pipeline' or 'df_encoded = df_raw.copy()')
     # Load pre-trained Colab model if available; otherwise build reproducible fallback pipeline
     if os.path.exists('long_covid_rf_deployment.joblib'):
         bundle = joblib.load('long_covid_rf_deployment.joblib')
